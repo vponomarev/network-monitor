@@ -472,8 +472,9 @@ func main() {
 		SetReadyFunc(func())
 	}
 	var (
-		lc               lossCollector
-		collectorMetrics *collector.CollectorMetrics
+		lc                lossCollector
+		collectorMetrics  *collector.CollectorMetrics
+		lossCollectorDone chan struct{}
 	)
 
 	switch cfg.Global.LossSource {
@@ -483,7 +484,9 @@ func main() {
 		lc = collector.NewTracePipeCollector(cfg.Global.TracePipePath, retransmits, logger, collectorMetrics)
 	default: // "ebpf"
 		collectorMetrics = collector.NewCollectorMetrics(prometheus.DefaultRegisterer, logger, "ebpf")
-		ec, err := losscollector.NewEBPFLossCollector(retransmits, logger, losscollector.Options{})
+		ec, err := losscollector.NewEBPFLossCollector(retransmits, logger, losscollector.Options{
+			RingBufferBytes: cfg.Global.LossRingBufferBytes,
+		})
 		if err != nil {
 			logger.Error("FATAL: failed to init eBPF loss collector", zap.Error(err))
 			setFatal(err)
@@ -494,11 +497,13 @@ func main() {
 	}
 
 	if lc != nil {
+		lossCollectorDone = make(chan struct{})
 		lc.SetReadyFunc(func() {
 			collectorMetrics.SetUp(true)
 			healthState.SetCollectorReady(true)
 		})
 		go func() {
+			defer close(lossCollectorDone)
 			err := lc.Run(ctx)
 			// Collector stopped (error or shutdown): no longer collecting data.
 			collectorMetrics.SetUp(false)
@@ -709,16 +714,24 @@ func main() {
 
 	// Graceful shutdown
 	logger.Info("Shutting down...")
+	healthState.SetCollectorReady(false)
 
 	// Stop discovery service
 	if discoveryService != nil {
 		discoveryService.Stop()
 	}
 
-	// Shutdown HTTP server
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
+	if lossCollectorDone != nil {
+		select {
+		case <-lossCollectorDone:
+		case <-shutdownCtx.Done():
+			logger.Warn("Timed out waiting for the loss collector to stop")
+		}
+	}
 
+	// Shutdown HTTP server.
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		logger.Error("Server shutdown error", zap.Error(err))
 	}

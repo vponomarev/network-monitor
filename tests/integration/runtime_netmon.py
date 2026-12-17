@@ -25,11 +25,12 @@ def port():
         sock.bind(('127.0.0.1', 0))
         return sock.getsockname()[1]
 
-def configuration(number, address='127.0.0.1'):
+def configuration(number, address='127.0.0.1', ring_bytes=None):
+    ring_setting = '' if ring_bytes is None else f'  loss_ring_buffer_bytes: {ring_bytes}\n'
     return f'''global:
   metrics_addr: {address}
   metrics_port: {number}
-metadata:
+{ring_setting}metadata:
   locations:
     path: locations.yaml
   roles:
@@ -86,9 +87,9 @@ with tempfile.TemporaryDirectory(prefix='netmon-runtime-regression.') as directo
     result = subprocess.run([binary, '--config', str(config)], capture_output=True, text=True, timeout=5)
     assert result.returncode != 0 and 'panic:' not in result.stderr
     print('PASS invalid interval rejected without panic')
-    for address in ('::1', '127.0.0.1'):
+    for address, ring_bytes in (('::1', None), ('127.0.0.1', 8 * 1024 * 1024)):
         number = port()
-        original = configuration(number, address)
+        original = configuration(number, address, ring_bytes)
         config.write_text(original)
         with (work / 'netmon.log').open('w') as log:
             process = subprocess.Popen([binary, '--config', str(config)], stdout=log, stderr=log)
@@ -114,4 +115,8 @@ with tempfile.TemporaryDirectory(prefix='netmon-runtime-regression.') as directo
                 print('PASS failed metadata transaction preserves old data; valid transaction commits')
             finally:
                 stop(process)
+        expected_bytes = ring_bytes if ring_bytes is not None else 4 * 1024 * 1024
+        logs = (work / 'netmon.log').read_text().splitlines()
+        assert any(json.loads(line).get('ring_buffer_bytes') == expected_bytes for line in logs)
+        print('PASS kernel ring buffer capacity', expected_bytes)
         locations.write_text('locations:\n  - network: 127.0.0.0/8\n    location: original\n')

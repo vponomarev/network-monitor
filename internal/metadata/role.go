@@ -14,6 +14,7 @@ import (
 type RoleMatcher struct {
 	mu           sync.RWMutex
 	networks     []netWithRole
+	ipv4Prefixes []ipv4PrefixGroup
 	longestFirst bool
 	logger       *zap.Logger
 }
@@ -79,9 +80,11 @@ func (m *RoleMatcher) Load(path string) error {
 		jLen, _ := networks[j].network.Mask.Size()
 		return iLen > jLen
 	})
+	ipv4Prefixes := indexIPv4(len(networks), func(i int) *net.IPNet { return networks[i].network })
 
 	m.mu.Lock()
 	m.networks = networks
+	m.ipv4Prefixes = ipv4Prefixes
 	m.longestFirst = true
 	m.mu.Unlock()
 
@@ -113,6 +116,12 @@ func (m *RoleMatcher) GetRole(ip string) string {
 
 	parsedIP := net.ParseIP(ip)
 	if parsedIP == nil {
+		return "unknown"
+	}
+	if ipv4 := parsedIP.To4(); ipv4 != nil && len(m.ipv4Prefixes) != 0 {
+		if i, ok := lookupIPv4(m.ipv4Prefixes, ipv4); ok {
+			return m.networks[i].role
+		}
 		return "unknown"
 	}
 
@@ -151,10 +160,12 @@ func (m *RoleMatcher) ParseRolesFromCSV(path string) error {
 func (m *RoleMatcher) ReplaceFrom(staged *RoleMatcher) {
 	staged.mu.RLock()
 	networks := append([]netWithRole(nil), staged.networks...)
+	ipv4Prefixes := staged.ipv4Prefixes // Immutable, and uses the same network indexes.
 	longest := staged.longestFirst
 	staged.mu.RUnlock()
 	m.mu.Lock()
 	m.networks = networks
+	m.ipv4Prefixes = ipv4Prefixes
 	m.longestFirst = longest
 	m.mu.Unlock()
 }

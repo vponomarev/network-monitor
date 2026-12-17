@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"testing"
 
+	"github.com/cilium/ebpf"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
@@ -22,6 +24,16 @@ func TestValidateBpfLossEvent(t *testing.T) {
 	if err := validateBpfLossEvent(); err != nil {
 		t.Fatalf("layout mismatch: %v", err)
 	}
+}
+
+func TestConfigureRingBuffer(t *testing.T) {
+	c := &EBPFLossCollector{}
+	spec, err := c.loadSpec()
+	require.NoError(t, err)
+	require.Equal(t, ebpf.RingBuf, spec.Maps[bpfMapName].Type)
+	require.NoError(t, configureRingBuffer(spec, 4*1024*1024))
+	require.Equal(t, uint32(4*1024*1024), spec.Maps[bpfMapName].MaxEntries)
+	require.Error(t, configureRingBuffer(spec, 3*1024*1024))
 }
 
 // buildEvent constructs a 48-byte tcploss_event matching bpf/tcploss.bpf.c.

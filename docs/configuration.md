@@ -14,6 +14,7 @@ global:
   metrics_port: 9876
   auth_token: ""
   loss_source: ebpf
+  loss_ring_buffer_bytes: 4194304
   trace_pipe_path: /sys/kernel/tracing/trace_pipe
 
 metadata:
@@ -82,7 +83,14 @@ and `ip` permits all supported labels. For example, with `level: ip`, removing
 but removes both network labels from Prometheus output.
 
 `loss_source: ebpf` is the production default. `tracepipe` is a legacy debug
-fallback. Handshake retransmits in `TCP_SYN_SENT`, `TCP_SYN_RECV`, and
+fallback. `global.loss_ring_buffer_bytes` sets the kernel ring capacity for the
+eBPF collector. It defaults to 4 MiB and must be a power of two and at least
+the Linux host's page size. Restart `netmon` to apply a size change. The reader
+uses a bounded userspace queue and applies backpressure to the kernel ring when
+it fills. Kernel drops remain visible in
+`netmon_loss_events_dropped_total{reason="ringbuf_full"}`.
+
+Handshake retransmits in `TCP_SYN_SENT`, `TCP_SYN_RECV`, and
 `TCP_NEW_SYN_RECV` are excluded from `netmon_tcp_loss_total`; the metric tracks
 retransmissions after connection establishment. `/health` and `/ready` are
 always public; `/metrics` and `/api/*`

@@ -1,12 +1,53 @@
 package metadata
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
+
+func TestLoadedMatchersPublishIPv4Prefixes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "metadata.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("locations:\n  - network: 0.0.0.0/0\n    location: fallback\n  - network: 10.1.2.0/24\n    location: specific\n  - network: 2001:db8::/32\n    location: ipv6\n"), 0600))
+	staged, err := NewLocationMatcher(path, zap.NewNop())
+	require.NoError(t, err)
+	live := NewEmptyLocationMatcher(zap.NewNop())
+	live.ReplaceFrom(staged)
+	require.Equal(t, "specific", live.Lookup("::ffff:10.1.2.3").Location)
+	require.Equal(t, "fallback", live.Lookup("192.0.2.1").Location)
+	require.Equal(t, "ipv6", live.Lookup("2001:db8::1").Location)
+	require.Len(t, live.ipv4Prefixes, 2)
+}
+
+func BenchmarkLoadedRoleLookup(b *testing.B) {
+	var data strings.Builder
+	data.WriteString("roles:\n")
+	for i := 0; i < 4096; i++ {
+		fmt.Fprintf(&data, "  - network: 10.%d.%d.0/24\n    role: service\n", i/256, i%256)
+	}
+	path := filepath.Join(b.TempDir(), "roles.yaml")
+	require.NoError(b, os.WriteFile(path, []byte(data.String()), 0600))
+	matcher, err := NewRoleMatcher(path, zap.NewNop())
+	require.NoError(b, err)
+	b.Run("indexed", func(b *testing.B) {
+		for b.Loop() {
+			matcher.GetRole("192.0.2.1")
+		}
+	})
+	matcher.ipv4Prefixes = nil
+	b.Run("linear", func(b *testing.B) {
+		for b.Loop() {
+			matcher.GetRole("192.0.2.1")
+		}
+	})
+}
 
 func newTestMatcherLogger(t *testing.T) *zap.Logger {
 	logger, err := zap.NewDevelopment()

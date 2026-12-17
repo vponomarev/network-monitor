@@ -14,6 +14,7 @@ import (
 type LocationMatcher struct {
 	mu           sync.RWMutex
 	networks     []netWithLocation
+	ipv4Prefixes []ipv4PrefixGroup
 	longestFirst bool
 	logger       *zap.Logger
 }
@@ -95,9 +96,11 @@ func (m *LocationMatcher) Load(path string) error {
 		jLen, _ := networks[j].network.Mask.Size()
 		return iLen > jLen
 	})
+	ipv4Prefixes := indexIPv4(len(networks), func(i int) *net.IPNet { return networks[i].network })
 
 	m.mu.Lock()
 	m.networks = networks
+	m.ipv4Prefixes = ipv4Prefixes
 	m.longestFirst = true
 	m.mu.Unlock()
 
@@ -137,24 +140,31 @@ func (m *LocationMatcher) Lookup(ip string) LocationMetadata {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	bestLen := -1
-	for _, nwl := range m.networks {
-		if nwl.network.Contains(parsedIP) {
-			ones, _ := nwl.network.Mask.Size()
-			if !m.longestFirst && ones <= bestLen {
-				continue
+	bestIndex := -1
+	if ipv4 := parsedIP.To4(); ipv4 != nil && len(m.ipv4Prefixes) != 0 {
+		if i, ok := lookupIPv4(m.ipv4Prefixes, ipv4); ok {
+			bestIndex = i
+		}
+	} else {
+		bestLen := -1
+		for i, nwl := range m.networks {
+			if nwl.network.Contains(parsedIP) {
+				ones, _ := nwl.network.Mask.Size()
+				if ones > bestLen {
+					bestIndex, bestLen = i, ones
+					if m.longestFirst {
+						break
+					}
+				}
 			}
-			bestLen = ones
-			result.Location = nwl.location
-			result.Hostname = nwl.hostname
-			if nwl.vrf != "" {
-				result.VRF = nwl.vrf
-			} else {
-				result.VRF = "unknown"
-			}
-			if m.longestFirst {
-				break
-			}
+		}
+	}
+	if bestIndex >= 0 {
+		nwl := m.networks[bestIndex]
+		result.Location = nwl.location
+		result.Hostname = nwl.hostname
+		if nwl.vrf != "" {
+			result.VRF = nwl.vrf
 		}
 	}
 
@@ -203,10 +213,12 @@ func (m *LocationMatcher) ParseLocationsFromCSV(path string) error {
 func (m *LocationMatcher) ReplaceFrom(staged *LocationMatcher) {
 	staged.mu.RLock()
 	networks := append([]netWithLocation(nil), staged.networks...)
+	ipv4Prefixes := staged.ipv4Prefixes // Immutable, and uses the same network indexes.
 	longest := staged.longestFirst
 	staged.mu.RUnlock()
 	m.mu.Lock()
 	m.networks = networks
+	m.ipv4Prefixes = ipv4Prefixes
 	m.longestFirst = longest
 	m.mu.Unlock()
 }
