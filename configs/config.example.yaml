@@ -12,6 +12,7 @@ global:
   #   ebpf      — eBPF tracepoint tcp_retransmit_skb via ring buffer (DEFAULT, production)
   #   tracepipe — legacy text scrape of trace_pipe (fallback/debug; single global consumer)
   loss_source: ebpf
+  loss_ring_buffer_bytes: 4194304  # 4 MiB, power of two, applied on restart
   # trace_pipe_path is only used when loss_source: tracepipe
   trace_pipe_path: /sys/kernel/tracing/trace_pipe
 

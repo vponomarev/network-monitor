@@ -27,7 +27,8 @@ type Metrics interface {
 
 // Options mirrors the Linux type.
 type Options struct {
-	ProgramPath string
+	ProgramPath     string
+	RingBufferBytes uint32
 }
 
 // EBPFLossCollector is a non-functional stub on non-Linux platforms.

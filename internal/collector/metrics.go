@@ -30,7 +30,7 @@ func NewCollectorMetrics(reg prometheus.Registerer, logger *zap.Logger, source .
 		}),
 		eventsRead: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "netmon_loss_events_read_total",
-			Help: "Total number of raw events read from the trace pipe",
+			Help: "Total number of raw events read by the loss collector",
 		}),
 		eventsParsed: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "netmon_loss_events_parsed_total",

@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -78,6 +79,8 @@ type Options struct {
 	// ProgramPath, if set, loads the eBPF object from this file instead of the
 	// embedded copy (for debugging).
 	ProgramPath string
+	// RingBufferBytes overrides the ring size in the loaded object when nonzero.
+	RingBufferBytes uint32
 }
 
 // EBPFLossCollector loads the tcploss eBPF program, attaches the
@@ -167,6 +170,9 @@ func (c *EBPFLossCollector) Run(ctx context.Context) error {
 		return err
 	}
 
+	if err := configureRingBuffer(spec, c.opts.RingBufferBytes); err != nil {
+		return err
+	}
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
 		return fmt.Errorf("creating eBPF collection: %w", err)
@@ -197,10 +203,8 @@ func (c *EBPFLossCollector) Run(ctx context.Context) error {
 	defer rd.Close()
 
 	// Close the reader on cancellation so the blocking Read returns ErrClosed.
-	go func() {
-		<-ctx.Done()
-		rd.Close()
-	}()
+	stopReader := context.AfterFunc(ctx, func() { rd.Close() })
+	defer stopReader()
 	if dropMap, ok := coll.Maps[bpfDropMapName]; ok {
 		go c.observeKernelDrops(ctx, dropMap)
 	} else {
@@ -211,23 +215,37 @@ func (c *EBPFLossCollector) Run(ctx context.Context) error {
 	}
 
 	c.signalReady()
-	c.logger.Info("eBPF loss collector consuming events")
+	c.logger.Info("eBPF loss collector consuming events", zap.Int("ring_buffer_bytes", rd.BufferSize()))
 
-	for {
-		record, err := rd.Read()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return fmt.Errorf("reading loss ring buffer: %w", err)
+	var record ringbuf.Record
+	err = consumeRecords(func() ([]byte, error) {
+		if err := rd.ReadInto(&record); err != nil {
+			return nil, err
 		}
-
 		c.eventsRead.Add(1)
 		if c.metrics != nil {
 			c.metrics.IncEventsRead()
 		}
-		c.handleRecord(record.RawSample)
+		return record.RawSample, nil
+	}, c.handleRecord)
+	if ctx.Err() != nil {
+		return nil
 	}
+	return fmt.Errorf("reading loss ring buffer: %w", err)
+}
+
+func configureRingBuffer(spec *ebpf.CollectionSpec, size uint32) error {
+	ring := spec.Maps[bpfMapName]
+	if ring == nil || ring.Type != ebpf.RingBuf {
+		return fmt.Errorf("expected BPF ring buffer map %q", bpfMapName)
+	}
+	if size != 0 {
+		if int64(size) < int64(os.Getpagesize()) || size&(size-1) != 0 {
+			return fmt.Errorf("invalid loss ring buffer size %d: must be a power of two and at least one page", size)
+		}
+		ring.MaxEntries = size
+	}
+	return nil
 }
 
 // observeKernelDrops converts the absolute per-CPU eBPF counter into deltas for
@@ -276,7 +294,7 @@ func readPerCPUDropCount(dropMap *ebpf.Map) (uint64, error) {
 
 // handleRecord parses one raw event and forwards it to the exporter.
 func (c *EBPFLossCollector) handleRecord(raw []byte) {
-	if len(raw) < 48 {
+	if len(raw) < lossEventSize {
 		c.parseErrors.Add(1)
 		if c.metrics != nil {
 			c.metrics.IncParseErrors()
@@ -305,11 +323,10 @@ func (c *EBPFLossCollector) handleRecord(raw []byte) {
 	srcIP := ipv4String(evt.SrcIP)
 	dstIP := ipv4String(evt.DstIP)
 
-	c.logger.Debug("Retransmit event",
-		zap.String("src", srcIP),
-		zap.String("dst", dstIP),
-		zap.Uint16("sport", evt.SrcPort),
-		zap.Uint16("dport", evt.DstPort))
+	if entry := c.logger.Check(zap.DebugLevel, "Retransmit event"); entry != nil {
+		entry.Write(zap.String("src", srcIP), zap.String("dst", dstIP),
+			zap.Uint16("sport", evt.SrcPort), zap.Uint16("dport", evt.DstPort))
+	}
 
 	c.exporter.RecordRetransmit(srcIP, dstIP)
 	c.eventsParsed.Add(1)

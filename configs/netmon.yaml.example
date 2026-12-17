@@ -8,6 +8,7 @@ global:
   ttl_hours: 3
   metrics_port: 9876
   trace_pipe_path: /sys/kernel/tracing/trace_pipe
+  loss_ring_buffer_bytes: 4194304  # 4 MiB for the eBPF loss collector
 
 # Metadata configuration (locations, roles, topology)
 # Each source can optionally poll an HTTP endpoint for updates

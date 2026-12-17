@@ -40,7 +40,8 @@ type GlobalConfig struct {
 	// LossSource selects the TCP-loss data source:
 	//   "ebpf"      — eBPF tracepoint tcp_retransmit_skb via ring buffer (default, production)
 	//   "tracepipe" — legacy text scrape of trace_pipe (fallback/debug)
-	LossSource string `yaml:"loss_source"`
+	LossSource          string `yaml:"loss_source"`
+	LossRingBufferBytes uint32 `yaml:"loss_ring_buffer_bytes"`
 }
 
 // MetadataSourceConfig описывает HTTP источник для обновления metadata
@@ -244,11 +245,12 @@ func (c ConnectionsConfig) CleanupIntervalDuration() time.Duration {
 func DefaultConfig() *Config {
 	return &Config{
 		Global: GlobalConfig{
-			TTLHours:      3,
-			MetricsPort:   9876,
-			MetricsAddr:   "127.0.0.1",
-			TracePipePath: "/sys/kernel/tracing/trace_pipe",
-			LossSource:    "ebpf",
+			TTLHours:            3,
+			MetricsPort:         9876,
+			MetricsAddr:         "127.0.0.1",
+			TracePipePath:       "/sys/kernel/tracing/trace_pipe",
+			LossSource:          "ebpf",
+			LossRingBufferBytes: 4 * 1024 * 1024,
 		},
 		Metadata: MetadataConfig{
 			Locations: FileMetadataConfig{
@@ -471,6 +473,10 @@ func (c *Config) Validate() error {
 	validLossSources := map[string]bool{"ebpf": true, "tracepipe": true}
 	if !validLossSources[c.Global.LossSource] {
 		return fmt.Errorf("invalid loss_source: %s (valid: ebpf, tracepipe)", c.Global.LossSource)
+	}
+	size := c.Global.LossRingBufferBytes
+	if size < 4096 || size&(size-1) != 0 {
+		return fmt.Errorf("invalid loss_ring_buffer_bytes %d: must be a power of two and at least 4096", size)
 	}
 
 	// Validate discovery settings
